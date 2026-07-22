@@ -5,19 +5,19 @@
 int
 main(int argc, char *argv[])
 {
-  int i;
+  int ticks;
 
-  if(argc < 2){
-    fprintf(2, "Usage: rm files...\n");
+  // argv[0] 是程序名 sleep，argv[1] 才是等待时间
+  if(argc != 2){
+    fprintf(2, "Usage: sleep ticks\n");
     exit(1);
   }
 
-  for(i = 1; i < argc; i++){
-    if(unlink(argv[i]) < 0){
-      fprintf(2, "rm: %s failed to delete\n", argv[i]);
-      break;
-    }
-  }
+  // 命令行参数是字符串，需要转换为整数
+  ticks = atoi(argv[1]);
+
+  // 调用 xv6 已经提供的 pause 系统调用
+  pause(ticks);
 
   exit(0);
 }
