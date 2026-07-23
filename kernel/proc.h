@@ -91,7 +91,8 @@ struct proc {
   int killed;                  // If non-zero, have been killed
   int xstate;                  // Exit status to be returned to parent's wait
   int pid;                     // Process ID
-
+  int syscall_mask;            //添加的内容
+  char allowed_path[MAXPATH];  //允许的路径
   // wait_lock must be held when using this:
   struct proc *parent;         // Parent process
 

@@ -101,7 +101,7 @@ extern uint64 sys_unlink(void);
 extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
-
+extern uint64 sys_interpose(void);//增加声明
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
 static uint64 (*syscalls[])(void) = {
@@ -126,6 +126,7 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+[SYS_interpose] sys_interpose,
 };
 
 void
@@ -135,13 +136,46 @@ syscall(void)
   struct proc *p = myproc();
 
   num = p->trapframe->a7;
+
+  // 第一步：先判断这个系统调用本身是否合法
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
-    // Use num to lookup the system call function for num, call it,
-    // and store its return value in p->trapframe->a0
+
+    // 第二步：合法 syscall，再检查 sandbox
+    if(p->syscall_mask & (1ULL << num)) {
+
+      // open 和 exec 可以通过 pathname 白名单例外放行
+      if(num == SYS_open || num == SYS_exec) {
+        char path[MAXPATH];
+
+        // open(path, ...)
+        // exec(path, ...)
+        // pathname 都是第 0 个参数
+        if(argstr(0, path, MAXPATH) < 0) {
+          p->trapframe->a0 = -1;
+          return;
+        }
+
+        // pathname 不匹配，则拒绝
+       if(strncmp(path, p->allowed_path, MAXPATH) != 0) {
+          p->trapframe->a0 = -1;
+          return;
+        }
+
+        // 匹配 allowed_path，不 return，继续执行真正 syscall
+      } else {
+        // 其它被 mask 的 syscall 一律拒绝
+        p->trapframe->a0 = -1;
+        return;
+      }
+    }
+
+    // 没被禁止，或者 pathname 白名单通过
     p->trapframe->a0 = syscalls[num]();
+
   } else {
+    // 只有 syscall number 真正不存在时，才能走到这里
     printf("%d %s: unknown sys call %d\n",
-            p->pid, p->name, num);
+           p->pid, p->name, num);
     p->trapframe->a0 = -1;
   }
 }

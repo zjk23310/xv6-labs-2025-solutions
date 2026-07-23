@@ -1,0 +1,90 @@
+q1:谁调用了syscall
+我的回溯结果是：
+#0 syscall () at kernel/syscall.c:133
+#1 usertrap () at kernel/trap.c:68
+#2 0x0000003ffffff09c in ?? ()
+可知usertrap调用了syscall
+
+q2:p->trapframe->a7是多少，代表什么
+以下是我得到的从干净启动开始到第一次捕获系统调用的结果
+(gdb) delete breakpoints
+(gdb) b syscall
+Breakpoint 1 at 0x80001ce8: file kernel/syscall.c, line 133.
+(gdb) c
+The program is not being run.
+(gdb) target remote 127.0.0.1:26000
+Remote debugging using 127.0.0.1:26000
+0x0000000000001000 in ?? ()
+(gdb) c
+Continuing.
+[Switching to Thread 1.2]
+
+Thread 2 hit Breakpoint 1, syscall () at kernel/syscall.c:133
+133     {
+(gdb) bt
+#0  syscall () at kernel/syscall.c:133
+#1  0x0000000080001aa6 in usertrap () at kernel/trap.c:68
+#2  0x0000003ffffff09c in ?? ()
+(gdb) n
+135       struct proc *p = myproc();
+(gdb) n
+137       num = p->trapframe->a7;
+(gdb) p/x p->trapframe->a7
+$1 = 0xf
+(gdb) p p->name
+$2 = "init", '\000' <repeats 11 times>
+(gdb) p p->pid
+$3 = 1
+(gdb) p/x $sstatus
+$4 = 0x200000022
+可知，用户进程在执行它的第一次系统调用，打开控制台
+可以得知，a7的值是15，对应#define SYS_open 15，这是init进程执行的open（）系统调用
+
+
+q3：CPU 进入监督模式以前是什么模式
+我得到的结果是：
+(gdb) p /x $sstatus
+$4 = 0x20000002
+要观察 sstatus 的 SPP 位，也就是第 8 位：
+SPP = 0
+所以可知CPU 之前处于用户模式（User mode）
+
+q4:内核在哪条汇编指令发生异常？哪个寄存器对应 num？
+kun@ZJK:~/xv6-labs-2025$ grep -n -B 5 -A 5 "80001cf8" kernel/kernel.asm
+4404-  struct proc *p = myproc();
+4405-    80001cf2:      892ff0ef                jal     80000d84 <myproc>
+4406-    80001cf6:      84aa                    mv      s1,a0
+4407-
+4408-  num = *(int *)0;//要修改的地方
+4409:    80001cf8:      00002683                lw      a3,0(zero) # 0 <_entry-0x80000000>
+4410-  if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
+4411-    80001cfc:      fff6871b                addiw   a4,a3,-1 # fff <_entry-0x7ffff001>
+4412-    80001d00:      47d1                    li      a5,20
+4413-    80001d02:      00e7ef63                bltu    a5,a4,80001d20 <syscall+0x38>
+4414-    80001d06:      00369713                slli    a4,a3,0x3
+输出的结果如上图所示，可以看到，指令异常的部分在    lw a3, 0(zero)
+对应num的寄存器是a3
+
+q5:内核为什么崩溃？
+在输入错误的信息后，make qemu的结果如下所示
+scause=0xd
+sepc=0x80001cf8
+stval=0x0
+panic: kerneltrap
+sepc = 0x80001cf8 对应 lw a3,0(zero)
+scause = 0xd
+表示读取页错误表示导致页错误的虚拟地址是 0
+
+q6:崩溃时运行的进程叫什么，PID 是多少
+以下是我的结果
+(gdb) b *0x80001cf8
+Breakpoint 1 at 0x80001cf8: file kernel/syscall.c, line 137.
+(gdb) layout asm
+(gdb) x/i $pc
+=> 0x80001cf8 <syscall+16>:     lw      a3,0(zero) # 0x0
+(gdb) p p->name
+$1 = "init", '\000' <repeats 11 times>
+(gdb) p p->pid
+$2 = 1
+(gdb)
+所以可知崩溃时的运行进程是init，pid是1

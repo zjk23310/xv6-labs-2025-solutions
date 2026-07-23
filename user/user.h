@@ -24,6 +24,7 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+int interpose(int mask, const char *path);//新添加的声明
 
 // ulib.c
 int stat(const char*, struct stat*);

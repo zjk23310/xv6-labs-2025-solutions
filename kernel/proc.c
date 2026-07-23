@@ -124,7 +124,10 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-
+  //默认不禁用任何系统调用
+   p->syscall_mask = 0;
+  //默认进程
+   p->allowed_path[0] = 0;
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -169,6 +172,8 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->syscall_mask = 0;//添加
+  p->allowed_path[0] = 0;//添加
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -278,6 +283,13 @@ kfork(void)
 
   // Cause fork to return 0 in the child.
   np->trapframe->a0 = 0;
+
+  //fork子进程继承mask
+  np->syscall_mask = p->syscall_mask;
+  //fork子进程继承路径
+   safestrcpy(np->allowed_path,
+           p->allowed_path,
+           sizeof(np->allowed_path));
 
   // increment reference counts on open file descriptors.
   for(i = 0; i < NOFILE; i++)
