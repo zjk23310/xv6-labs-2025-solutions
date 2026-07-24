@@ -1,0 +1,129 @@
+实验一：
+运行结果如下：
+$ pgtbltest
+print_pgtbl starting
+va 0x0 pte 0x21FC885B pa 0x87F22000 perm 0x5B
+va 0x1000 pte 0x21FC7C5B pa 0x87F1F000 perm 0x5B
+va 0x2000 pte 0x21FC7817 pa 0x87F1E000 perm 0x17
+va 0x3000 pte 0x21FC7407 pa 0x87F1D000 perm 0x7
+va 0x4000 pte 0x21FC70D7 pa 0x87F1C000 perm 0xD7
+va 0x5000 pte 0x0 pa 0x0 perm 0x0
+va 0x6000 pte 0x0 pa 0x0 perm 0x0
+va 0x7000 pte 0x0 pa 0x0 perm 0x0
+va 0x8000 pte 0x0 pa 0x0 perm 0x0
+va 0x9000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF6000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF7000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF8000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF9000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFA000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFB000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFC000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFD000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFE000 pte 0x21FD08C7 pa 0x87F42000 perm 0xC7
+va 0x3FFFFFF000 pte 0x2000184B pa 0x80006000 perm 0x4B
+print_pgtbl: OK
+ugetpid_test starting
+usertrap(): unexpected scause 0xd pid=3
+            sepc=0x79e stval=0x3fffffd000
+所以分析部分为：
+虚拟地址 0x0 和 0x1000 对应的两个页面主要存放用户程序的可执行代码。它们的权限位均为 0x5B，其中包含 PTE_V、PTE_R、PTE_X、PTE_U 和 PTE_A。
+因此，这两个页面是有效页面，用户态可以读取和执行其中的内容，但不能进行写操作。PTE_A 表明这些页面已经被访问过。
+
+虚拟地址 0x2000 对应用户程序的可写数据页面。其权限为 0x17，包含 PTE_V、PTE_R、PTE_W 和 PTE_U。
+因此，该页面对用户程序可读、可写，但不可执行，适合存放用户程序的数据、全局变量等内容。
+
+虚拟地址 0x3000 是用户栈下方的 Guard Page（保护页）。其权限为 0x7，包含 PTE_V、PTE_R 和 PTE_W，但没有设置 PTE_U。
+这意味着该页面虽然已经建立有效映射，并且内核可以进行读写，但用户态程序不能访问。该页面用于检测用户栈向下越界，当栈溢出访问到该页时会触发异常，从而避免继续破坏其他内存。
+
+虚拟地址 0x4000 对应用户进程的 用户栈（User Stack）。其权限为 0xD7，包含 PTE_V、PTE_R、PTE_W、PTE_U、PTE_A 和 PTE_D。
+因此该页面可以由用户态程序读取和写入。PTE_A 表明该页面已经被访问过，PTE_D 表明该页面已经发生过写操作，这与用户栈在程序运行过程中频繁读写的特点相符。
+
+虚拟地址 0x5000 到 0x9000 对应的 PTE、物理地址和权限均为 0
+说明这些虚拟页面当前没有建立任何物理内存映射。因此，如果用户程序尝试访问这些地址，将会产生页错误。
+
+在地址空间的高地址区域，虚拟地址 0x3FFFFF6000 到 0x3FFFFFD000 同样没有建立映射。其中 0x3FFFFFD000 在当前阶段仍然是空页，而在下一部分实验中，该地址将用于建立 USYSCALL 页面映射，
+以实现用户态直接读取 PID，从而优化 getpid() 系统调用。
+
+虚拟地址 0x3FFFFFE000 对应 Trapframe 页面。其权限为 0xC7，包含 PTE_V、PTE_R、PTE_W、PTE_A 和 PTE_D，但没有 PTE_U。
+Trapframe 用于保存用户进程发生 trap 时的寄存器现场，例如 ra、sp、a0、a7 等。由于该页面没有用户权限，因此普通用户程序不能直接访问或修改 Trapframe，从而避免用户程序伪造内核返回现场。
+
+虚拟地址 0x3FFFFFF000 对应 Trampoline 页面。其权限为 0x4B，包含 PTE_V、PTE_R、PTE_X 和 PTE_A。该页面保存 trampoline.S 中用于用户态和内核态切换的代码，例如 uservec 和 userret。
+因此该页面需要具有读和执行权限，但不需要写权限。
+
+从输出还可以发现，连续虚拟页面并不一定映射到连续的物理页面。例如：
+
+VA 0x0000 → PA 0x87F22000
+VA 0x1000 → PA 0x87F1F000
+
+两个虚拟地址只相差一个页面大小 0x1000，但对应的物理页并不连续。这说明页表实现了虚拟地址与物理地址之间的独立映射，用户程序看到的连续虚拟地址空间并不要求底层物理内存也是连续的。
+
+实验二：
+本实验实现了 vmprint() 函数，通过递归遍历 RISC-V Sv39 三级页表输出完整页表结构。
+程序只输出设置了 PTE_V 的有效页表项，并通过检查 PTE_R、PTE_W 和 PTE_X 判断一个 PTE 是叶子页表项还是指向下一级页表的非叶子页表项。
+当三个位均为 0 时，该 PTE 指向下一级页表；否则其为最终映射物理页的叶子 PTE。
+实验得到的部分输出如下：
+page table 0x0000000087f2f000
+ ..0x0000000000000000: ...
+ .. ..0x0000000000000000: ...
+ .. .. ..0x0000000000000000: ...
+ .. .. ..0x0000000000001000: ...
+ ...
+ .. .. ..0x0000003fffffd000: ...
+ .. .. ..0x0000003fffffe000: ...
+ .. .. ..0x0000003ffffff000: ...
+
+其中一个、两个和三个 .. 分别代表 Level 2、Level 1 和 Level 0 页表。Level 0 中的叶子 PTE 与前面 print_pgtbl() 输出的有效页面相对应，包括用户程序代码页、数据页、Guard Page、用户栈，以及高地址区域的 USYSCALL、TRAPFRAME 和 TRAMPOLINE。
+
+值得注意的是，某些页面在 print_pgtbl() 和 vmprint() 中的权限低位有所变化。例如 USYSCALL 页最初的权限为 0x13，而在执行 ugetpid_test 后变成 0x53，这是因为硬件设置了 PTE_A，表示该页面已经被访问。同样，数据页可能由 0x17 变为 0xD7，表示页面后来被访问并发生写入，因此增加了 PTE_A 和 PTE_D。
+
+最终程序输出：
+
+print_kpgtbl: OK
+
+说明 vmprint() 对三级页表的递归遍历、虚拟地址计算以及输出格式均符合实验要求。
+
+实验三：
+为了减少 getpid() 系统调用时用户态和内核态之间的切换开销，本实验为每个用户进程增加了一个位于固定虚拟地址 USYSCALL 的共享只读页面。
+内核在创建进程时通过 kalloc() 为该页面分配物理内存，并在页面起始位置保存当前进程的 PID。
+在进程页表中，将该物理页面映射到 USYSCALL 虚拟地址，并设置权限为：
+PTE_R | PTE_U
+使用户态能够读取该页面，但不能进行写操作。同时，在进程销毁时解除 USYSCALL 页表映射并释放相应物理页面。
+实验运行结果为：
+va 0x3FFFFFD000 pte 0x21FC8413 pa 0x87F21000 perm 0x13
+其中权限 0x13 对应 PTE_V | PTE_R | PTE_U，说明该页面有效、用户态可访问且只读。
+随后测试：
+ugetpid_test starting
+ugetpid_test: OK
+说明 ugetpid() 已经能够直接从 USYSCALL 页面读取进程 PID，无需执行普通系统调用，从而完成了 getpid() 的优化。
+完整测试的结果如下所示
+$ pgtbltest
+print_pgtbl starting
+va 0x0 pte 0x21FCC85B pa 0x87F32000 perm 0x5B
+va 0x1000 pte 0x21FCD45B pa 0x87F35000 perm 0x5B
+va 0x2000 pte 0x21FD1817 pa 0x87F46000 perm 0x17
+va 0x3000 pte 0x21FD0C07 pa 0x87F43000 perm 0x7
+va 0x4000 pte 0x21FD10D7 pa 0x87F44000 perm 0xD7
+va 0x5000 pte 0x0 pa 0x0 perm 0x0
+va 0x6000 pte 0x0 pa 0x0 perm 0x0
+va 0x7000 pte 0x0 pa 0x0 perm 0x0
+va 0x8000 pte 0x0 pa 0x0 perm 0x0
+va 0x9000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF6000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF7000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF8000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFF9000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFA000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFB000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFC000 pte 0x0 pa 0x0 perm 0x0
+va 0x3FFFFFD000 pte 0x21FC8413 pa 0x87F21000 perm 0x13
+va 0x3FFFFFE000 pte 0x21FC88C7 pa 0x87F22000 perm 0xC7
+va 0x3FFFFFF000 pte 0x2000184B pa 0x80006000 perm 0x4B
+print_pgtbl: OK
+ugetpid_test starting
+ugetpid_test: OK
+print_kpgtbl starting
+print_kpgtbl: OK
+superpg_fork starting
+pgtbltest: superpg_fork failed: pte different, pid=4
+$

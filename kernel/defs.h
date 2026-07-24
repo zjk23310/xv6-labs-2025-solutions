@@ -66,6 +66,9 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+//添加对应的声明
+void* superalloc(void);
+void  superfree(void *);
 
 // log.c
 void            initlog(int, struct superblock*);
