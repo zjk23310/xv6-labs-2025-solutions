@@ -42,3 +42,6 @@ entry("getpid");
 entry("sbrk");
 entry("pause");
 entry("uptime");
+entry("sigalarm");
+entry("sigreturn");
+#增加内容如上两个

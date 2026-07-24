@@ -1,0 +1,181 @@
+查看相应的汇编代码如下：
+kun@ZJK:~/xv6-labs-2025$ grep -n -A 20 "<g>:" user/call.asm
+grep -n -A 20 "<f>:" user/call.asm
+grep -n -A 50 "<main>:" user/call.asm
+grep -n -A 10 "<printf>:" user/call.asm
+7:0000000000000000 <g>:
+8-#include "kernel/param.h"
+9-#include "kernel/types.h"
+10-#include "kernel/stat.h"
+11-#include "user/user.h"
+12-
+13-int g(int x) {
+14-   0:        1141                    addi    sp,sp,-16
+15-   2:        e422                    sd      s0,8(sp)
+16-   4:        0800                    addi    s0,sp,16
+17-  return x+3;
+18-}
+19-   6:        250d                    addiw   a0,a0,3
+20-   8:        6422                    ld      s0,8(sp)
+21-   a:        0141                    addi    sp,sp,16
+22-   c:        8082                    ret
+23-
+24-000000000000000e <f>:
+25-
+26-int f(int x) {
+27-   e:        1141                    addi    sp,sp,-16
+24:000000000000000e <f>:
+25-
+26-int f(int x) {
+27-   e:        1141                    addi    sp,sp,-16
+28-  10:        e422                    sd      s0,8(sp)
+29-  12:        0800                    addi    s0,sp,16
+30-  return g(x);
+31-}
+32-  14:        250d                    addiw   a0,a0,3
+33-  16:        6422                    ld      s0,8(sp)
+34-  18:        0141                    addi    sp,sp,16
+35-  1a:        8082                    ret
+36-
+37-000000000000001c <main>:
+38-
+39-void main(void) {
+40-  1c:        1141                    addi    sp,sp,-16
+41-  1e:        e406                    sd      ra,8(sp)
+42-  20:        e022                    sd      s0,0(sp)
+43-  22:        0800                    addi    s0,sp,16
+44-  printf("%d %d\n", f(8)+1, 13);
+37:000000000000001c <main>:
+38-
+39-void main(void) {
+40-  1c:        1141                    addi    sp,sp,-16
+41-  1e:        e406                    sd      ra,8(sp)
+42-  20:        e022                    sd      s0,0(sp)
+43-  22:        0800                    addi    s0,sp,16
+44-  printf("%d %d\n", f(8)+1, 13);
+45-  24:        4635                    li      a2,13
+46-  26:        45b1                    li      a1,12
+47-  28:        00001517                auipc   a0,0x1
+48-  2c:        88850513                addi    a0,a0,-1912 # 8b0 <malloc+0x106>
+49-  30:        6c6000ef                jal     6f6 <printf>
+50-  exit(0);
+51-  34:        4501                    li      a0,0
+52-  36:        298000ef                jal     2ce <exit>
+53-
+54-000000000000003a <start>:
+55-//
+56-// wrapper so that it's OK if main() does not call exit().
+57-//
+58-void
+59-start(int argc, char **argv)
+60-{
+61-  3a:        1141                    addi    sp,sp,-16
+62-  3c:        e406                    sd      ra,8(sp)
+63-  3e:        e022                    sd      s0,0(sp)
+64-  40:        0800                    addi    s0,sp,16
+65-  int r;
+66-  extern int main(int argc, char **argv);
+67-  r = main(argc, argv);
+68-  42:        fdbff0ef                jal     1c <main>
+69-  exit(r);
+70-  46:        288000ef                jal     2ce <exit>
+71-
+72-000000000000004a <strcpy>:
+73-}
+74-
+75-char*
+76-strcpy(char *s, const char *t)
+77-{
+78-  4a:        1141                    addi    sp,sp,-16
+79-  4c:        e422                    sd      s0,8(sp)
+80-  4e:        0800                    addi    s0,sp,16
+81-  char *os;
+82-
+83-  os = s;
+84-  while((*s++ = *t++) != 0)
+85-  50:        87aa                    mv      a5,a0
+86-  52:        0585                    addi    a1,a1,1
+87-  54:        0785                    addi    a5,a5,1
+1247:00000000000006f6 <printf>:
+1248-
+1249-void
+1250-printf(const char *fmt, ...)
+1251-{
+1252- 6f6:      711d                    addi    sp,sp,-96
+1253- 6f8:      ec06                    sd      ra,24(sp)
+1254- 6fa:      e822                    sd      s0,16(sp)
+1255- 6fc:      1000                    addi    s0,sp,32
+1256- 6fe:      e40c                    sd      a1,8(s0)
+1257- 700:      e810                    sd      a2,16(s0)
+kun@ZJK:~/xv6-labs-2025$
+
+可以得出下面问题的答案
+
+1.函数参数放在哪些寄存器 
+RISC-V 使用 a0, a1, a2, a3, a4, a5, a6, a7 传递前 8 个函数参数。
+所以可知对应关系为：
+a0 = "%d %d\n"      第1个参数
+a1 = 12             第2个参数
+a2 = 13             第3个参数
+则函数寄存器放在a2
+
+2.main 中哪里调用了 f()？哪里调用了 g()？
+都没有真正调用。编译器把 f() 和 g() 内联并直接计算出了结果
+24:  4635        li   a2,13
+26:  45b1        li   a1,12
+对应f(8) + 1
+编译器已经在编译阶段算出 li a1,12所以 main 中没有jal f，jal g
+
+3.printf 位于什么地址？
+由00000000000006f6 <printf>:可知printf 的地址 = 0x6f6
+30: 6c6000ef    jal 6f6 <printf>为调用
+
+4.调用 printf 后，ra 是多少？
+由汇编代码：
+30: 6c6000ef    jal     6f6 <printf>
+34: 4501        li      a0,0
+可知调用 printf 的 jal 指令位于地址 0x30。jal 指令在跳转到目标函数的同时，会将下一条指令的地址保存到 ra 寄存器中。下一条指令地址为 0x34，因此调用 printf 后：
+ra = 0x34
+
+5.以下代码的输出是什么？
+unsigned int i = 0x00646c72;
+printf("H%x Wo%s", 57616, (char *) &i);
+首先将 57616 转换为十六进制：
+57616 = 0xe110
+所以 %x 输出：
+e110
+RISC-V 使用小端存储方式，因此整数：
+0x00646c72
+在内存中从低地址到高地址的存储顺序为：
+72 6c 64 00
+按照 ASCII 码：
+0x72 = r
+0x6c = l
+0x64 = d
+0x00 = 字符串结束符
+因此 (char *)&i 被 %s 解释为字符串 "rld"。所以最终输出为：
+He110 World
+
+6.如果 RISC-V 使用大端存储，i 应设置为什么？57616 是否需要修改？
+为了使 %s 仍然读取到字符串 "rld"，内存从低地址到高地址仍然需要保存：
+72 6c 64 00
+在大端存储方式下，高位字节存放在低地址，因此应将 i 设置为：
+i = 0x726c6400
+57616 不需要进行修改。因为 %x 输出的是整数 57616 本身的数值，大小端只影响数据在内存中的字节排列方式，不会改变整数本身的数值。因此仍然有：
+57616 = 0xe110
+最终仍然可以得到：He110 World
+
+7.以下代码中 y= 后面会输出什么？为什么？
+printf("x=%d y=%d", 3);
+格式字符串中存在两个 %d，因此 printf 期望获得两个整数参数。但实际调用时只提供了一个整数参数 3。
+根据 RISC-V 函数参数传递规则：
+a0 = "x=%d y=%d"
+a1 = 3
+a2 = 未提供有效参数
+因此第一个 %d 可以正常从 a1 中获得参数 3，所以：
+x=3
+可以确定。
+但是第二个 %d 仍然会尝试获取下一个参数，而调用 printf 时并没有提供这个参数，因此 y 后面输出的值是不确定的，可能是相关寄存器或参数区域中残留的值。
+所以输出形式为：
+x=3 y=某个不确定的值
+出现这种情况的原因是 printf 的格式字符串要求的参数数量与实际传入的参数数量不一致，这在 C 语言中属于未定义行为，因此不能确定 y 的具体数值。
