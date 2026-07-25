@@ -59,7 +59,8 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
-
+void            kaddref(uint64);
+int             kgetref(uint64);
 // log.c
 void            initlog(int, struct superblock*);
 void            log_write(struct buf*);

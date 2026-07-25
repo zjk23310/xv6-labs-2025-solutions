@@ -299,26 +299,39 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
+    // lazy allocation 下，该虚拟地址可能根本还没有页表项
     if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
+      continue;
+
+    // 页表项存在，但当前页没有实际映射，也直接跳过
     if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
+      continue;
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+
+    // 原本可写的页面变成 COW 页面
+    if(flags & PTE_W){
+      flags &= ~PTE_W;
+      flags |= PTE_COW;
+
+      // 父进程也必须变成只读 COW
+      *pte = PA2PTE(pa) | flags;
     }
+
+    // 子进程共享相同物理页
+    if(mappages(new, i, PGSIZE, pa, flags) != 0)
+      goto err;
+
+    // 多了一个页表引用该物理页
+    kaddref(pa);
   }
+
   return 0;
 
- err:
+err:
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
@@ -347,30 +360,47 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+
     if(va0 >= MAXVA)
       return -1;
-  
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        return -1;
-      }
-    }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
+
+    /*
+     * 如果这是 COW 页，
+     * 先执行一次写 COW fault。
+     */
+    if(pte != 0 &&
+       (*pte & PTE_V) &&
+       (*pte & PTE_U) &&
+       (*pte & PTE_COW)){
+
+      if(vmfault(pagetable, va0, 0) == 0)
+        return -1;
+
+      // vmfault 修改了 PTE，所以重新获取
+      pte = walk(pagetable, va0, 0);
+    }
+
+    if(pte == 0 ||
+       (*pte & PTE_V) == 0 ||
+       (*pte & PTE_U) == 0 ||
+       (*pte & PTE_W) == 0)
       return -1;
-      
+
+    pa0 = PTE2PA(*pte);
+
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
+
     memmove((void *)(pa0 + (dstva - va0)), src, n);
 
     len -= n;
     src += n;
     dstva = va0 + PGSIZE;
   }
+
   return 0;
 }
 
@@ -453,22 +483,104 @@ uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
   uint64 mem;
+  uint64 pa;
+  uint flags;
+  pte_t *pte;
   struct proc *p = myproc();
 
-  if (va >= p->sz)
+  // 地址不能超过进程地址空间
+  if(va >= p->sz)
     return 0;
+
   va = PGROUNDDOWN(va);
-  if(ismapped(pagetable, va)) {
+
+  /*
+   * 先处理 COW。
+   *
+   * 在 trap.c 中：
+   * scause == 13 -> read = 1，读缺页
+   * scause == 15 -> read = 0，写缺页
+   *
+   * COW 只处理写缺页。
+   */
+  pte = walk(pagetable, va, 0);
+
+  if(pte != 0 && (*pte & PTE_V)){
+    // 页面已经映射，只可能在合法 COW 写缺页时处理
+    if(read == 0 &&
+       (*pte & PTE_U) &&
+       (*pte & PTE_COW)){
+
+      pa = PTE2PA(*pte);
+      flags = PTE_FLAGS(*pte);
+
+      /*
+       * 如果这个物理页现在只有当前进程一个引用，
+       * 已经不需要复制，直接恢复写权限。
+       */
+      if(kgetref(pa) == 1){
+        flags |= PTE_W;
+        flags &= ~PTE_COW;
+
+        *pte = PA2PTE(pa) | flags;
+
+        return pa;
+      }
+
+      /*
+       * 还有多个进程共享这个物理页，
+       * 真正执行 copy-on-write。
+       */
+      mem = (uint64)kalloc();
+      if(mem == 0)
+        return 0;
+
+      // 把旧页面内容复制到新页面
+      memmove((void *)mem, (void *)pa, PGSIZE);
+
+      // 新页面恢复写权限，并取消 COW 标记
+      flags |= PTE_W;
+      flags &= ~PTE_COW;
+
+      // 当前进程改为映射新物理页
+      *pte = PA2PTE(mem) | flags;
+
+      // 当前进程不再引用旧物理页
+      kfree((void *)pa);
+
+      return mem;
+    }
+
+    /*
+     * 页面已经存在，但不是合法 COW 写缺页。
+     * 例如试图写原本只读的代码段。
+     */
     return 0;
   }
-  mem = (uint64) kalloc();
+
+  /*
+   * 下面仍然是原来的 lazy allocation。
+   * 没有映射的合法用户地址发生缺页时，
+   * 分配一个新的物理页。
+   */
+  if(ismapped(pagetable, va))
+    return 0;
+
+  mem = (uint64)kalloc();
   if(mem == 0)
     return 0;
-  memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
+
+  memset((void *)mem, 0, PGSIZE);
+
+  if(mappages(p->pagetable,
+              va,
+              PGSIZE,
+              mem,
+              PTE_W | PTE_U | PTE_R) != 0){
     kfree((void *)mem);
     return 0;
   }
+
   return mem;
 }
 
@@ -482,5 +594,68 @@ ismapped(pagetable_t pagetable, uint64 va)
   if (*pte & PTE_V){
     return 1;
   }
+  return 0;
+}
+
+int
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+  uint flags;
+  char *mem;
+
+  va = PGROUNDDOWN(va);
+
+  if(va >= MAXVA)
+    return -1;
+
+  pte = walk(pagetable, va, 0);
+
+  if(pte == 0)
+    return -1;
+
+  if((*pte & PTE_V) == 0)
+    return -1;
+
+  if((*pte & PTE_U) == 0)
+    return -1;
+
+  // 必须是我们自己标记的 COW 页面
+  if((*pte & PTE_COW) == 0)
+    return -1;
+
+  pa = PTE2PA(*pte);
+  flags = PTE_FLAGS(*pte);
+
+  /*
+   * 如果只剩下当前一个引用，
+   * 已经没有必要真正复制页面。
+   */
+  if(kgetref(pa) == 1){
+    flags |= PTE_W;
+    flags &= ~PTE_COW;
+
+    *pte = PA2PTE(pa) | flags;
+
+    return 0;
+  }
+
+  // 还有多个进程共享，需要真正复制
+  mem = kalloc();
+
+  if(mem == 0)
+    return -1;
+
+  memmove(mem, (char *)pa, PGSIZE);
+
+  flags |= PTE_W;
+  flags &= ~PTE_COW;
+
+  *pte = PA2PTE((uint64)mem) | flags;
+
+  // 当前页表已经不再引用旧物理页
+  kfree((void *)pa);
+
   return 0;
 }
