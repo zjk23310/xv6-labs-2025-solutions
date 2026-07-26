@@ -19,6 +19,41 @@ static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
 
+//增加UDP接收队列
+#define UDP_MAX_PORT 65536
+#define UDP_QUEUE_SIZE 16
+#define UDP_MAX_SOCKETS 16
+
+struct udp_packet {
+
+  int used;
+
+  uint32 src;
+  uint16 sport;
+
+  int len;
+
+  char data[PGSIZE];
+
+};
+
+
+struct udp_socket {
+
+  int used;
+
+  int port;
+
+  struct udp_packet queue[UDP_QUEUE_SIZE];
+
+  int head;
+  int tail;
+
+};
+
+
+static struct udp_socket sockets[16];
+
 void
 netinit(void)
 {
@@ -37,7 +72,20 @@ sys_bind(void)
   //
   // Your code here.
   //
-
+  int port;
+  argint(0, &port);
+  acquire(&netlock);
+  for(int i = 0; i < UDP_MAX_SOCKETS; i++){
+    if(!sockets[i].used){
+      sockets[i].used = 1;
+      sockets[i].port = port;
+      sockets[i].head = 0;
+      sockets[i].tail = 0;
+      release(&netlock);
+      return 0;
+    }
+  }
+  release(&netlock);
   return -1;
 }
 
@@ -52,6 +100,28 @@ sys_unbind(void)
   //
   // Optional: Your code here.
   //
+ int port;
+
+  argint(0,&port);
+
+
+  acquire(&netlock);
+
+
+  for(int i=0;i<UDP_MAX_SOCKETS;i++){
+
+    if(sockets[i].used &&
+       sockets[i].port==port){
+
+      sockets[i].used=0;
+
+    }
+
+  }
+
+
+  release(&netlock);
+
 
   return 0;
 }
@@ -71,13 +141,83 @@ sys_unbind(void)
 // dport, *src, and *sport are host byte order.
 // bind(dport) must previously have been called.
 //
+
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport;
+  uint64 srcaddr;
+  uint64 sportaddr;
+  uint64 bufaddr;
+  int maxlen;
+
+  argint(0,&dport);
+  argaddr(1,&srcaddr);
+  argaddr(2,&sportaddr);
+  argaddr(3,&bufaddr);
+  argint(4,&maxlen);
+
+  struct udp_socket *sock = 0;
+
+  acquire(&netlock);
+
+  for(int i=0;i<UDP_MAX_SOCKETS;i++){
+
+    if(sockets[i].used &&
+       sockets[i].port == dport){
+
+      sock=&sockets[i];
+      break;
+
+    }
+
+  }
+  if(sock == 0){
+
+    release(&netlock);
+    return -1;
+  }
+  while(sock->head == sock->tail){
+
+    sleep(sock,&netlock);
+
+  }
+  struct udp_packet *p =
+      &sock->queue[sock->head];
+  int len=p->len;
+  if(len > maxlen)
+    len=maxlen;
+  if(copyout(myproc()->pagetable,
+             bufaddr,
+             p->data,
+             len)<0){
+
+    release(&netlock);
+    return -1;
+  }
+  if(copyout(myproc()->pagetable,
+             srcaddr,
+             (char *)&p->src,
+             sizeof(uint32))<0){
+
+    release(&netlock);
+    return -1;
+  }
+  if(copyout(myproc()->pagetable,
+             sportaddr,
+             (char *)&p->sport,
+             sizeof(uint16))<0){
+
+    release(&netlock);
+    return -1;
+  }
+  p->used=0;
+  sock->head =
+      (sock->head+1)%UDP_QUEUE_SIZE;
+
+  release(&netlock);
+  return len;
+
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -188,10 +328,128 @@ ip_rx(char *buf, int len)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  //
-  // Your code here.
-  //
-  
+
+  struct eth *eth = (struct eth *)buf;
+
+  struct ip *ip = (struct ip *)(eth + 1);
+
+
+  // check destination IP
+
+  if(ntohl(ip->ip_dst) != local_ip){
+    kfree(buf);
+    return;
+  }
+
+
+  // only support UDP
+
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+
+
+  int iphdr_len = (ip->ip_vhl & 0x0f) * 4;
+
+
+  struct udp *udp =
+      (struct udp *)((char *)ip + iphdr_len);
+
+
+
+  int sport = ntohs(udp->sport);
+  int dport = ntohs(udp->dport);
+
+
+  char *payload =
+      (char *)(udp + 1);
+
+
+  int len_payload =
+      ntohs(udp->ulen) - sizeof(struct udp);
+
+
+  udp_rx(dport, ntohl(ip->ip_src),
+         sport, payload, len_payload);
+
+
+  kfree(buf);
+}
+
+// udp_rx实现
+void
+udp_rx(int dport, uint32 src, int sport, char *payload, int len)
+{
+
+  acquire(&netlock);
+
+
+  for(int i = 0; i < UDP_MAX_SOCKETS; i++){
+
+    if(sockets[i].used &&
+       sockets[i].port == dport){
+
+
+      struct udp_socket *sock =
+          &sockets[i];
+
+
+      int next =
+          (sock->tail + 1) % UDP_QUEUE_SIZE;
+
+
+      // queue full
+      if(next == sock->head){
+
+        release(&netlock);
+        return;
+      }
+
+
+      struct udp_packet *p =
+          &sock->queue[sock->tail];
+
+
+      p->used = 1;
+
+      p->src = src;
+
+      p->sport = sport;
+
+
+      if(len > PGSIZE)
+        len = PGSIZE;
+
+
+      p->len = len;
+
+
+      memmove(p->data,
+              payload,
+              len);
+
+
+
+      sock->tail = next;
+
+
+
+      wakeup(sock);
+
+
+      release(&netlock);
+
+      return;
+    }
+
+  }
+
+
+  // no socket bind this port
+
+  release(&netlock);
+
 }
 
 //

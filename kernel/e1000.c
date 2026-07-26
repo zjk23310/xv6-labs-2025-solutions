@@ -18,6 +18,10 @@ static volatile uint32 *regs;
 
 struct spinlock e1000_lock;
 
+//增加全局变量
+static char *tx_bufs[TX_RING_SIZE];
+static char *rx_bufs[RX_RING_SIZE];
+
 // called by pci_init().
 // xregs is the memory address at which the
 // e1000's registers are mapped.
@@ -43,6 +47,7 @@ e1000_init(uint32 *xregs)
   for (i = 0; i < TX_RING_SIZE; i++) {
     tx_ring[i].status = E1000_TXD_STAT_DD;
     tx_ring[i].addr = 0;
+    tx_bufs[i] = 0;
   }
   regs[E1000_TDBAL] = (uint64) tx_ring;
   if(sizeof(tx_ring) % 128 != 0)
@@ -52,11 +57,17 @@ e1000_init(uint32 *xregs)
   
   // [E1000 14.4] Receive initialization
   memset(rx_ring, 0, sizeof(rx_ring));
+
   for (i = 0; i < RX_RING_SIZE; i++) {
-    rx_ring[i].addr = (uint64) kalloc();
-    if (!rx_ring[i].addr)
+    rx_bufs[i] = kalloc();
+
+    if (rx_bufs[i] == 0)
       panic("e1000");
+
+    rx_ring[i].addr = (uint64)rx_bufs[i];
+    rx_ring[i].status = 0;
   }
+
   regs[E1000_RDBAL] = (uint64) rx_ring;
   if(sizeof(rx_ring) % 128 != 0)
     panic("e1000");
@@ -88,6 +99,8 @@ e1000_init(uint32 *xregs)
   regs[E1000_RDTR] = 0; // interrupt after every received packet (no timer)
   regs[E1000_RADV] = 0; // interrupt after every packet (no timer)
   regs[E1000_IMS] = (1 << 7); // RXDW -- Receiver Descriptor Write Back
+
+  printf("e1000 IMS=%x\n", regs[E1000_IMS]);
 }
 
 int
@@ -104,10 +117,35 @@ e1000_transmit(char *buf, int len)
   // return -1 on failure (e.g., there is no descriptor available)
   // so that the caller knows to free buf.
   //
+  acquire(&e1000_lock);
 
-  
+  uint32 index = regs[E1000_TDT];
+
+  // 网卡还没处理完这个 descriptor
+  if((tx_ring[index].status & E1000_TXD_STAT_DD) == 0){
+    release(&e1000_lock);
+    return -1;
+  }
+
+  // 释放上一次发送的数据
+  if(tx_bufs[index] != 0)
+    kfree(tx_bufs[index]);
+
+  tx_ring[index].addr = (uint64)buf;
+  tx_ring[index].length = len;
+  tx_ring[index].cmd =
+      E1000_TXD_CMD_EOP |
+      E1000_TXD_CMD_RS;
+
+  tx_bufs[index] = buf;
+
+  regs[E1000_TDT] = (index + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
+
   return 0;
 }
+  
 
 static void
 e1000_recv(void)
@@ -118,7 +156,30 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver a buf for each packet (using net_rx()).
   //
+ while(1){
+    uint32 index =
+        (regs[E1000_RDT] + 1) % RX_RING_SIZE;
 
+    if((rx_ring[index].status & E1000_RXD_STAT_DD) == 0)
+      break;
+
+    char *buf = rx_bufs[index];
+    int len = rx_ring[index].length;
+
+    char *newbuf = kalloc();
+
+    if(newbuf == 0){
+      panic("e1000_recv");
+    }
+
+    rx_bufs[index] = newbuf;
+    rx_ring[index].addr = (uint64)newbuf;
+    rx_ring[index].status = 0;
+
+    regs[E1000_RDT] = index;
+
+    net_rx(buf, len);
+  }
 }
 
 void
@@ -127,6 +188,8 @@ e1000_intr(void)
   // tell the e1000 we've seen this interrupt;
   // without this the e1000 won't raise any
   // further interrupts.
+  printf("e1000 interrupt\n");
+
   regs[E1000_ICR] = 0xffffffff;
 
   e1000_recv();

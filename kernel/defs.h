@@ -239,5 +239,9 @@ int             e1000_transmit(char *, int);
 // net.c
 void            netinit(void);
 void            net_rx(char *buf, int len);
-
+void udp_rx(int dport,
+            uint32 src,
+            int sport,
+            char *payload,
+            int len);
 #endif
