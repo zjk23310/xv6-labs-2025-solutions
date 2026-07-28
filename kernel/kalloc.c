@@ -21,12 +21,16 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU];//使用NCPU
+
+static int stealing = 0;
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+ for(int i = 0; i < NCPU; i++){
+    initlock(&kmem[i].lock, "kmem");
+  }//初始化
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -56,10 +60,14 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off();
+  int id = cpuid();
+  acquire(&kmem[id].lock);
+  r->next = kmem[id].freelist;
+  kmem[id].freelist = r;
+  release(&kmem[id].lock);
+  pop_off();
+
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -68,13 +76,94 @@ kfree(void *pa)
 void *
 kalloc(void)
 {
-  struct run *r;
+  struct run *r = 0;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
+  push_off();
+  int id = cpuid();
+
+retry:
+  acquire(&kmem[id].lock);
+  r = kmem[id].freelist;
   if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+    kmem[id].freelist = r->next;
+  release(&kmem[id].lock);
+
+  if(r == 0){
+    for(int i = 0; i < NCPU; i++){
+      if(i == id)
+        continue;
+
+      struct run *list = 0;
+
+      __sync_fetch_and_add(&stealing, 1);
+
+      acquire(&kmem[i].lock);
+      if(kmem[i].freelist){
+        list = kmem[i].freelist;
+        kmem[i].freelist = 0;
+      }
+      release(&kmem[i].lock);
+
+      if(list == 0){
+        __sync_fetch_and_sub(&stealing, 1);
+        continue;
+      }
+
+      struct run *slow = list;
+      struct run *fast = list;
+      struct run *prev = 0;
+
+      while(fast && fast->next){
+        prev = slow;
+        slow = slow->next;
+        fast = fast->next->next;
+      }
+
+      if(prev == 0){
+        r = list;
+        r->next = 0;
+
+        __sync_fetch_and_sub(&stealing, 1);
+        break;
+      }
+
+      prev->next = 0;
+
+      acquire(&kmem[i].lock);
+      prev->next = kmem[i].freelist;
+      kmem[i].freelist = list;
+      release(&kmem[i].lock);
+
+      r = slow;
+
+      struct run *rest = r->next;
+      r->next = 0;
+
+      if(rest){
+        struct run *last = rest;
+
+        while(last->next)
+          last = last->next;
+
+        acquire(&kmem[id].lock);
+        last->next = kmem[id].freelist;
+        kmem[id].freelist = rest;
+        release(&kmem[id].lock);
+      }
+
+      __sync_fetch_and_sub(&stealing, 1);
+
+      break;
+    }
+  }
+
+  if(r == 0 && __atomic_load_n(&stealing, __ATOMIC_ACQUIRE) != 0){
+    while(__atomic_load_n(&stealing, __ATOMIC_ACQUIRE) != 0)
+      ;
+    goto retry;
+  }
+
+  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk

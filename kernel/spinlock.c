@@ -11,6 +11,11 @@
 #ifdef LAB_LOCK
 #define NLOCK 500
 
+#define RW_WRITER 0x80000000U
+#define RW_WAIT_ONE 0x01000000U
+#define RW_WAIT_MASK 0x7f000000U
+#define RW_READER_MASK 0x00ffffffU
+
 static struct spinlock *locks[NLOCK];
 struct spinlock lock_locks;
 
@@ -125,28 +130,72 @@ static void
 read_acquire_inner(struct rwspinlock *rwlk)
 {
   // Replace this with your implementation.
-  acquire(&rwlk->l);
+  while(1) {
+    uint state = __atomic_load_n(&rwlk->state, __ATOMIC_ACQUIRE);
+
+    if(state & (RW_WRITER | RW_WAIT_MASK))
+      continue;
+
+    if((state & RW_READER_MASK) == RW_READER_MASK)
+      panic("read_acquire");
+
+    uint newstate = state + 1;
+
+    if(__atomic_compare_exchange_n(&rwlk->state, &state, newstate, 0,
+                                   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+      return;
+  }
 }
 
 static void
 read_release_inner(struct rwspinlock *rwlk)
 {
   // Replace this with your implementation.
-  release(&rwlk->l);
+  uint old = __atomic_fetch_sub(&rwlk->state, 1, __ATOMIC_RELEASE);
+
+  if((old & RW_READER_MASK) == 0)
+    panic("read_release");
 }
 
 static void
 write_acquire_inner(struct rwspinlock *rwlk)
 {
   // Replace this with your implementation.
-  acquire(&rwlk->l);
+  while(1) {
+    uint state = __atomic_load_n(&rwlk->state, __ATOMIC_RELAXED);
+
+    if((state & RW_WAIT_MASK) == RW_WAIT_MASK)
+      panic("write_acquire");
+
+    uint newstate = state + RW_WAIT_ONE;
+
+    if(__atomic_compare_exchange_n(&rwlk->state, &state, newstate, 0,
+                                   __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+      break;
+  }
+
+  while(1) {
+    uint state = __atomic_load_n(&rwlk->state, __ATOMIC_ACQUIRE);
+
+    if((state & RW_WRITER) == 0 &&
+       (state & RW_READER_MASK) == 0) {
+      uint newstate = (state - RW_WAIT_ONE) | RW_WRITER;
+
+      if(__atomic_compare_exchange_n(&rwlk->state, &state, newstate, 0,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return;
+    }
+  }
 }
 
 static void
 write_release_inner(struct rwspinlock *rwlk)
 {
   // Replace this with your implementation.
-  release(&rwlk->l);
+  uint old = __atomic_fetch_and(&rwlk->state, ~RW_WRITER, __ATOMIC_RELEASE);
+
+  if((old & RW_WRITER) == 0)
+    panic("write_release");
 }
 
 void
@@ -181,7 +230,7 @@ void
 initrwlock(struct rwspinlock *rwlk)
 {
   // Replace this with your implementation.
-  initlock(&rwlk->l, "rwlk");
+  __atomic_store_n(&rwlk->state, 0, __ATOMIC_RELAXED);
 }
 
 // Test rwspinlock implementation.
