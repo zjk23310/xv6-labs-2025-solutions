@@ -44,7 +44,8 @@ void kpgtbl(void);
 int rwlktest(void);
 int cpupin(int);
 #endif
-
+void* mmap(void*, uint64, int, int, int, uint64);
+int munmap(void*, uint64);
 // ulib.c
 int stat(const char*, struct stat*);
 char* strcpy(char*, const char*);

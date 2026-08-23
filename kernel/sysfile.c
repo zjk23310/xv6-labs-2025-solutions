@@ -503,3 +503,126 @@ sys_pipe(void)
   }
   return 0;
 }
+
+//增添对应函数
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length;
+  int prot;
+  int flags;
+  int offset;
+  struct file *f;
+  struct proc *p = myproc();
+
+  // 获取系统调用参数。
+  argaddr(0, &addr);
+  argint(1, &length);
+  argint(2, &prot);
+  argint(3, &flags);
+
+  // argfd 内部会读取第 4 个参数 fd。
+  if(argfd(4, 0, &f) < 0)
+    return (uint64)-1;
+
+  argint(5, &offset);
+
+  // 本实验只要求 addr == 0、offset == 0。
+  if(addr != 0 || offset != 0)
+    return (uint64)-1;
+
+  if(length <= 0)
+    return (uint64)-1;
+
+  // mmap 只支持普通 inode 文件。
+  if(f->type != FD_INODE)
+    return (uint64)-1;
+
+  if(flags != MAP_SHARED && flags != MAP_PRIVATE)
+    return (uint64)-1;
+
+  // 读取映射要求文件本身可读。
+  if((prot & PROT_READ) && !f->readable)
+    return (uint64)-1;
+
+  /*
+   * MAP_SHARED 的可写映射最终需要将内容写回文件，
+   * 所以文件必须以可写方式打开。
+   *
+   * MAP_PRIVATE 即使带 PROT_WRITE，也不需要文件可写，
+   * 因为修改不会写回文件。
+   */
+  if(flags == MAP_SHARED &&
+     (prot & PROT_WRITE) &&
+     !f->writable)
+    return (uint64)-1;
+
+  // 查找空闲 VMA。
+  int index;
+  for(index = 0; index < NVMA; index++){
+    if(p->vmas[index].used == 0)
+      break;
+  }
+
+  if(index == NVMA)
+    return (uint64)-1;
+
+  // 虚拟地址必须按页分配。
+  uint64 map_length = PGROUNDUP((uint64)length);
+
+  /*
+   * mmap 区域从高地址向低地址增长。
+   * 防止它向下撞到进程的代码、数据和堆区域。
+   */
+  uint64 heap_top = PGROUNDUP(p->sz);
+
+  if(p->mmap_base < map_length)
+    return (uint64)-1;
+
+  uint64 map_addr = p->mmap_base - map_length;
+
+  if(map_addr < heap_top)
+    return (uint64)-1;
+
+  struct vma *vma = &p->vmas[index];
+
+  /*
+   * mmap 必须独立持有一个文件引用。
+   * 即使用户随后 close(fd)，映射仍应有效。
+   */
+  filedup(f);
+
+  vma->used = 1;
+  vma->addr = map_addr;
+  vma->length = (uint64)length;
+  vma->prot = prot;
+  vma->flags = flags;
+  vma->file = f;
+  vma->offset = (uint64)offset;
+
+  p->mmap_base = map_addr;
+
+  /*
+   * 此处不能调用 kalloc、readi 或 mappages。
+   * 物理页要在缺页异常发生时才分配。
+   */
+  return map_addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int length;
+
+  argaddr(0, &addr);
+  argint(1, &length);
+
+  if(length <= 0)
+    return -1;
+
+  return mmap_unmap(myproc(),
+                    addr,
+                    (uint64)length);
+}

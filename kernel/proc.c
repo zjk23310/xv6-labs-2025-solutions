@@ -124,7 +124,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-
+  memset(p->vmas, 0, sizeof(p->vmas));
+  p->mmap_base = TRAPFRAME - 16 * PGSIZE;
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
     freeproc(p);
@@ -169,6 +170,8 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  memset(p->vmas, 0, sizeof(p->vmas));
+  p->mmap_base = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -272,6 +275,13 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->mmap_base = p->mmap_base;
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      np->vmas[i].file = filedup(p->vmas[i].file);
+    }
+  }
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -328,7 +338,27 @@ kexit(int status)
   if(p == initproc)
     panic("init exiting");
 
-  // Close all open files.
+  /*
+   * 必须先解除所有 mmap 映射。
+   *
+   * 原因：
+   * 1. MAP_SHARED 页面需要写回文件；
+   * 2. 页表中的 mmap 叶子项必须删除；
+   * 3. VMA 持有的文件引用需要 fileclose。
+   *
+   * 如果不处理，后续 freewalk() 会遇到残留叶子项并 panic。
+   */
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      uint64 addr = p->vmas[i].addr;
+      uint64 length = p->vmas[i].length;
+
+      if(mmap_unmap(p, addr, length) < 0)
+        panic("kexit: mmap_unmap");
+    }
+  }
+
+  // 关闭普通文件描述符。
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
       struct file *f = p->ofile[fd];
@@ -344,12 +374,12 @@ kexit(int status)
 
   acquire(&wait_lock);
 
-  // Give any children to init.
+  // 将当前进程的子进程交给 init。
   reparent(p);
 
-  // Parent might be sleeping in wait().
+  // 唤醒可能正在 wait() 的父进程。
   wakeup(p->parent);
-  
+
   acquire(&p->lock);
 
   p->xstate = status;
@@ -357,7 +387,7 @@ kexit(int status)
 
   release(&wait_lock);
 
-  // Jump into the scheduler, never to return.
+  // 进入调度器，不再返回。
   sched();
   panic("zombie exit");
 }

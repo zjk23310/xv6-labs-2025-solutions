@@ -81,10 +81,23 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+
+struct vma {
+
+  int used;
+  uint64 addr;       // 起始虚拟地址
+  uint64 length;     // 映射长度
+  int prot;
+  int flags;
+  struct file *file;
+  uint64 offset;
+};
+
 // Per-process state
 struct proc {
   struct spinlock lock;
-
+  //添加VMA，连续虚拟地址区域
+  #define NVMA 16
   // p->lock must be held when using these:
   enum procstate state;        // Process state
   void *chan;                  // If non-zero, sleeping on chan
@@ -104,4 +117,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  uint64 mmap_base;
+  struct vma vmas[NVMA];//添加相应数量定义数组
 };

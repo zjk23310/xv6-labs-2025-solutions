@@ -192,7 +192,8 @@ void            vmprint(pagetable_t);
 #ifdef LAB_PGTBL
 pte_t*          pgpte(pagetable_t, uint64);
 #endif
-
+int mmapfault(struct proc*, uint64, int);
+int mmap_unmap(struct proc *, uint64, uint64);
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);
